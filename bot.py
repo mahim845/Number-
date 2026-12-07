@@ -42,7 +42,7 @@ bot = telebot.TeleBot(
 db_lock = threading.RLock()
 session = requests.Session()
 session.headers.update({
-    "User-Agent": "Mozilla/5.0 (BMT-Tribunal-System/4.0)"
+    "User-Agent": "Mozilla/5.0 (BMT-Tribunal-System/4.5)"
 })
 
 # =====================================================
@@ -190,7 +190,6 @@ def init_db():
             )
         """)
 
-        # Dynamic Force Join Channels Table
         c.execute("""
             CREATE TABLE IF NOT EXISTS force_channels(
                 chat_id TEXT PRIMARY KEY,
@@ -229,7 +228,7 @@ def init_db():
             "INSERT OR IGNORE INTO settings(key, value) VALUES('force_join_enabled', '1')"
         )
 
-        # Seed default channel only if table is completely empty & never seeded
+        # Seed default channel only once if never seeded before
         seeded = c.execute("SELECT value FROM settings WHERE key='channels_seeded'").fetchone()
         if not seeded and DEFAULT_CHANNEL:
             c.execute("""
@@ -255,7 +254,8 @@ def home():
     return jsonify({
         "status": "online",
         "project": "BLACK MATRIX TRIBUNAL",
-        "version": "4.0-DYNAMIC-PREMIUM",
+        "version": "4.5-FIXED-PREMIUM",
+        "maintenance": is_maintenance(),
         "message": "BMT Cyber Server Online"
     })
 
@@ -281,16 +281,15 @@ def get_setting(key, default=""):
         conn = connect_db()
         row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         conn.close()
-        return row[0] if row else default
+        return str(row[0]).strip() if (row and row[0] is not None) else str(default)
 
 
 def set_setting(key, value):
     with db_lock:
         conn = connect_db()
         conn.execute(
-            "INSERT INTO settings(key, value) VALUES(?,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (key, str(value))
+            "INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)",
+            (str(key), str(value).strip())
         )
         conn.commit()
         conn.close()
@@ -599,6 +598,7 @@ def result_keyboard(raw_number):
 
 
 def admin_keyboard():
+    maint = is_maintenance()
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.row(
         make_inline_btn("📊 𝐋𝐈𝐕𝐄 𝐒𝐓𝐀𝐓𝐒", callback_data="adm_stats", style="primary"),
@@ -621,6 +621,13 @@ def admin_keyboard():
         make_inline_btn("⚙️ 𝐒𝐄𝐓𝐓𝐈𝐍𝐆𝐒", callback_data="adm_config", style="primary")
     )
     markup.row(
+        make_inline_btn(
+            "🟢 𝐌𝐀𝐈𝐍𝐓: 𝐎𝐍 (𝐓𝐔𝐑𝐍 𝐎𝐅𝐅)" if maint else "🔴 𝐌𝐀𝐈𝐍𝐓: 𝐎𝐅𝐅 (𝐓𝐔𝐑𝐍 𝐎𝐍)",
+            callback_data="adm_quick_maint",
+            style="danger" if maint else "success"
+        )
+    )
+    markup.row(
         make_inline_btn("❌ 𝐂𝐋𝐎𝐒𝐄 𝐏𝐀𝐍𝐄𝐋", callback_data="close_msg", style="danger")
     )
     return markup
@@ -630,7 +637,6 @@ def admin_keyboard():
 # DYNAMIC MULTI-CHANNEL FORCE JOIN & ACCESS CONTROL
 # =====================================================
 def get_missing_channels(uid):
-    """Returns a list of channels the user has not joined yet."""
     if is_admin(uid) or not is_force_join_enabled():
         return []
 
@@ -645,7 +651,6 @@ def get_missing_channels(uid):
             if member.status not in ("member", "administrator", "creator"):
                 missing.append((chat_id, title, link))
         except Exception:
-            # If bot cannot verify or user isn't in channel, treat as missing
             missing.append((chat_id, title, link))
     return missing
 
@@ -1041,11 +1046,11 @@ def help_message(message):
 
 
 # =====================================================
-# ADMIN PANEL & DYNAMIC FORCE JOIN MANAGER
+# ADMIN PANEL, SETTINGS & DYNAMIC FORCE JOIN MANAGER
 # =====================================================
 def get_admin_dashboard_text():
     s = get_stats()
-    maint = "🔴 ACTIVE" if is_maintenance() else "🟢 ONLINE"
+    maint = "🔴 ACTIVE (LOCKED)" if is_maintenance() else "🟢 ONLINE (OPEN)"
     fjoin = f"🟢 ON ({s[7]} CH)" if is_force_join_enabled() else "🔴 OFF"
     lines = [
         f"┃ 👥 Total Users : <code>{s[0]}</code>",
@@ -1056,9 +1061,50 @@ def get_admin_dashboard_text():
         f"┃ 🆕 Today Users : <code>{s[4]}</code>",
         f"┃ 📅 Today Scans : <code>{s[5]}</code>",
         f"┃ 📢 Force Join : <b>{fjoin}</b>",
-        f"┃ 🛠️ Server State : <b>{maint}</b>"
+        f"┃ 🛠️ Maintenance : <b>{maint}</b>"
     ]
     return Theme.box("👑 𝐁𝐌𝐓 𝐀𝐃𝐌𝐈𝐍 𝐂𝐎𝐌𝐌𝐀𝐍𝐃", lines)
+
+
+def build_settings_panel():
+    maint = is_maintenance()
+    fjoin = is_force_join_enabled()
+    limit = get_daily_limit()
+
+    lines = [
+        f"┃ 🌐 API Server : <code>gajarbotol.site</code>",
+        f"┃ 📊 Daily Limit : <code>{limit} scans/day</code>",
+        f"┃ 📢 Force Join : <b>{'🟢 ENABLED' if fjoin else '🔴 DISABLED'}</b>",
+        f"┃ 🛠️ Maintenance : <b>{'🔴 ACTIVE (Users Locked)' if maint else '🟢 OFF (Normal)'}</b>"
+    ]
+    text = Theme.box("⚙️ 𝐁𝐌𝐓 𝐒𝐘𝐒𝐓𝐄𝐌 𝐒𝐄𝐓𝐓𝐈𝐍𝐆𝐒", lines) + (
+        "\n\n💡 <i>Tap any button below to toggle live settings instantly:</i>"
+    )
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        make_inline_btn(
+            "🟢 𝐓𝐔𝐑𝐍 𝐎𝐅𝐅 𝐌𝐀𝐈𝐍𝐓𝐄𝐍𝐀𝐍𝐂𝐄" if maint else "🔴 𝐓𝐔𝐑𝐍 𝐎𝐍 𝐌𝐀𝐈𝐍𝐓𝐄𝐍𝐀𝐍𝐂𝐄",
+            callback_data="adm_toggle_maint",
+            style="success" if maint else "danger"
+        ),
+        make_inline_btn(
+            "🔴 𝐓𝐔𝐑𝐍 𝐎𝐅𝐅 𝐅𝐎𝐑𝐂𝐄 𝐉𝐎𝐈𝐍" if fjoin else "🟢 𝐓𝐔𝐑𝐍 𝐎𝐍 𝐅𝐎𝐑𝐂𝐄 𝐉𝐎𝐈𝐍",
+            callback_data="adm_cfg_fj_toggle",
+            style="danger" if fjoin else "success"
+        ),
+        make_inline_btn(
+            "✏️ 𝐂𝐇𝐀𝐍𝐆𝐄 𝐃𝐀𝐈𝐋𝐘 𝐋𝐈𝐌𝐈𝐓",
+            callback_data="adm_cfg_limit",
+            style="primary"
+        ),
+        make_inline_btn(
+            "🔙 𝐁𝐀𝐂𝐊 𝐓𝐎 𝐀𝐃𝐌𝐈𝐍",
+            callback_data="adm_back",
+            style="primary"
+        )
+    )
+    return text, markup
 
 
 def build_fjoin_panel():
@@ -1116,9 +1162,10 @@ def admin_callback(call):
         return
 
     action = call.data[4:]
-    bot.answer_callback_query(call.id)
 
+    # 1. Dashboard Refresh / Back
     if action in ("stats", "back"):
+        bot.answer_callback_query(call.id, "🔄 Dashboard Refreshed")
         try:
             bot.edit_message_text(
                 get_admin_dashboard_text(),
@@ -1129,7 +1176,88 @@ def admin_callback(call):
         except Exception:
             pass
 
+    # 2. Quick Maintenance Toggle directly from Admin Main Panel
+    elif action == "quick_maint":
+        new_state = "0" if is_maintenance() else "1"
+        set_setting("maintenance", new_state)
+        bot.answer_callback_query(
+            call.id,
+            "🔴 Maintenance Mode ON!" if new_state == "1" else "🟢 Maintenance Mode OFF!"
+        )
+        try:
+            bot.edit_message_text(
+                get_admin_dashboard_text(),
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=admin_keyboard()
+            )
+        except Exception:
+            pass
+
+    # 3. Settings Panel & Toggles
+    elif action == "config":
+        bot.answer_callback_query(call.id)
+        text, markup = build_settings_panel()
+        try:
+            bot.edit_message_text(
+                text,
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=markup
+            )
+        except Exception:
+            pass
+
+    elif action == "toggle_maint":
+        new_state = "0" if is_maintenance() else "1"
+        set_setting("maintenance", new_state)
+        bot.answer_callback_query(
+            call.id,
+            "🔴 Maintenance Mode ON!" if new_state == "1" else "🟢 Maintenance Mode OFF!"
+        )
+        text, markup = build_settings_panel()
+        try:
+            bot.edit_message_text(
+                text,
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=markup
+            )
+        except Exception:
+            pass
+
+    elif action == "cfg_fj_toggle":
+        new_val = "0" if is_force_join_enabled() else "1"
+        set_setting("force_join_enabled", new_val)
+        bot.answer_callback_query(
+            call.id,
+            "🟢 Force Join Enabled!" if new_val == "1" else "🔴 Force Join Disabled!"
+        )
+        text, markup = build_settings_panel()
+        try:
+            bot.edit_message_text(
+                text,
+                call.message.chat.id,
+                call.message.message_id,
+                reply_markup=markup
+            )
+        except Exception:
+            pass
+
+    elif action == "cfg_limit":
+        bot.answer_callback_query(call.id)
+        msg = bot.send_message(
+            call.message.chat.id,
+            f"📊 <b>𝐂𝐇𝐀𝐍𝐆𝐄 𝐃𝐀𝐈𝐋𝐘 𝐋𝐈𝐌𝐈𝐓</b>\n"
+            f"Current limit: <code>{get_daily_limit()}</code>\n\n"
+            f"Send the new daily scan limit number (e.g. <code>50</code>):\n"
+            f"❌ Send /cancel to abort."
+        )
+        bot.register_next_step_handler(msg, process_set_limit)
+
+    # 4. Force Join Manager
     elif action == "fjoin":
+        bot.answer_callback_query(call.id)
         text, markup = build_fjoin_panel()
         try:
             bot.edit_message_text(
@@ -1145,6 +1273,10 @@ def admin_callback(call):
     elif action == "fj_toggle":
         new_val = "0" if is_force_join_enabled() else "1"
         set_setting("force_join_enabled", new_val)
+        bot.answer_callback_query(
+            call.id,
+            "🟢 Force Join ON!" if new_val == "1" else "🔴 Force Join OFF!"
+        )
         text, markup = build_fjoin_panel()
         try:
             bot.edit_message_text(
@@ -1158,6 +1290,7 @@ def admin_callback(call):
             pass
 
     elif action == "fj_add":
+        bot.answer_callback_query(call.id)
         msg = bot.send_message(
             call.message.chat.id,
             "➕ <b>𝐀𝐃𝐃 𝐅𝐎𝐑𝐂𝐄-𝐉𝐎𝐈𝐍 𝐂𝐇𝐀𝐍𝐍𝐄𝐋</b>\n\n"
@@ -1173,6 +1306,7 @@ def admin_callback(call):
     elif action.startswith("fj_del_"):
         target_cid = action[len("fj_del_"):]
         remove_force_channel(target_cid)
+        bot.answer_callback_query(call.id, "🗑️ Channel Removed!")
         text, markup = build_fjoin_panel()
         try:
             bot.edit_message_text(
@@ -1185,7 +1319,9 @@ def admin_callback(call):
         except Exception:
             pass
 
+    # 5. User Inspector & Inline Controls
     elif action == "finduser":
+        bot.answer_callback_query(call.id)
         msg = bot.send_message(
             call.message.chat.id,
             "🔎 <b>𝐈𝐍𝐒𝐏𝐄𝐂𝐓 𝐀𝐆𝐄𝐍𝐓</b>\n"
@@ -1195,7 +1331,7 @@ def admin_callback(call):
         bot.register_next_step_handler(msg, process_find_user)
 
     elif action.startswith("u_"):
-        # Quick inline actions from User Inspector: adm_u_<op>_<uid>
+        bot.answer_callback_query(call.id, "✅ Updated!")
         parts = action.split("_")
         if len(parts) == 3:
             op, target_uid_str = parts[1], parts[2]
@@ -1228,12 +1364,13 @@ def admin_callback(call):
                 elif op == "bonus":
                     modify_bonus_credits(target_uid, 20)
 
-                # Refresh inspector card
                 send_user_inspector(call.message.chat.id, target_uid, edit_msg_id=call.message.message_id)
             except Exception:
                 pass
 
+    # 6. Broadcast, Lists & Backup
     elif action == "broadcast":
+        bot.answer_callback_query(call.id)
         msg = bot.send_message(
             call.message.chat.id,
             "📢 <b>𝐆𝐋𝐎𝐁𝐀𝐋 𝐁𝐑𝐎𝐀𝐃𝐂𝐀𝐒𝐓</b>\n"
@@ -1243,6 +1380,7 @@ def admin_callback(call):
         bot.register_next_step_handler(msg, do_broadcast)
 
     elif action == "users":
+        bot.answer_callback_query(call.id)
         with db_lock:
             conn = connect_db()
             rows = conn.execute("""
@@ -1256,9 +1394,12 @@ def admin_callback(call):
             badge = "🚫" if r[3] else ("💎" if r[4] else "✅")
             text += f"{badge} <code>{r[0]}</code> | {safe(r[1])} (@{safe(r[2])})\n"
 
-        bot.send_message(call.message.chat.id, text)
+        markup = types.InlineKeyboardMarkup()
+        markup.add(make_inline_btn("🗑️ 𝐂𝐋𝐎𝐒𝐄", callback_data="close_msg", style="danger"))
+        bot.send_message(call.message.chat.id, text, reply_markup=markup)
 
     elif action == "history":
+        bot.answer_callback_query(call.id)
         with db_lock:
             conn = connect_db()
             rows = conn.execute("""
@@ -1271,9 +1412,12 @@ def admin_callback(call):
         for r in rows:
             text += f"👤 <code>{r[0]}</code> → 📞 <code>{safe(r[1])}</code>\n   🕐 <i>{safe(r[2])}</i>\n"
 
-        bot.send_message(call.message.chat.id, text)
+        markup = types.InlineKeyboardMarkup()
+        markup.add(make_inline_btn("🗑️ 𝐂𝐋𝐎𝐒𝐄", callback_data="close_msg", style="danger"))
+        bot.send_message(call.message.chat.id, text, reply_markup=markup)
 
     elif action == "admins":
+        bot.answer_callback_query(call.id)
         with db_lock:
             conn = connect_db()
             rows = conn.execute("SELECT user_id FROM admins").fetchall()
@@ -1290,11 +1434,15 @@ def admin_callback(call):
             "<code>/delvip USER_ID</code>\n"
             "<code>/addbonus USER_ID AMOUNT</code>\n"
             "<code>/ban USER_ID</code>\n"
-            "<code>/unban USER_ID</code>"
+            "<code>/unban USER_ID</code>\n"
+            "<code>/maint on</code> or <code>/maint off</code>"
         )
-        bot.send_message(call.message.chat.id, text)
+        markup = types.InlineKeyboardMarkup()
+        markup.add(make_inline_btn("🗑️ 𝐂𝐋𝐎𝐒𝐄", callback_data="close_msg", style="danger"))
+        bot.send_message(call.message.chat.id, text, reply_markup=markup)
 
     elif action == "banned":
+        bot.answer_callback_query(call.id)
         with db_lock:
             conn = connect_db()
             rows = conn.execute(
@@ -1308,9 +1456,13 @@ def admin_callback(call):
         else:
             for r in rows:
                 text += f"• <code>{r[0]}</code> ({safe(r[1])})\n"
-        bot.send_message(call.message.chat.id, text)
+
+        markup = types.InlineKeyboardMarkup()
+        markup.add(make_inline_btn("🗑️ 𝐂𝐋𝐎𝐒𝐄", callback_data="close_msg", style="danger"))
+        bot.send_message(call.message.chat.id, text, reply_markup=markup)
 
     elif action == "backup":
+        bot.answer_callback_query(call.id, "📦 Preparing Database Backup...")
         try:
             with db_lock:
                 with open(DATABASE, "rb") as db_file:
@@ -1322,35 +1474,19 @@ def admin_callback(call):
         except Exception as e:
             bot.send_message(call.message.chat.id, f"❌ Backup Failed: {safe(e)}")
 
-    elif action == "config":
-        maint_state = is_maintenance()
-        markup = types.InlineKeyboardMarkup(row_width=1)
-        markup.add(
-            make_inline_btn(
-                "🟢 DISABLE MAINTENANCE" if maint_state else "🔴 ENABLE MAINTENANCE",
-                callback_data="adm_toggle_maint",
-                style="success" if maint_state else "danger"
-            ),
-            make_inline_btn("🗑️ 𝐂𝐋𝐎𝐒𝐄", callback_data="close_msg", style="danger")
-        )
-        text = (
-            "⚙️ <b>𝐁𝐌𝐓 𝐒𝐘𝐒𝐓𝐄𝐌 𝐒𝐄𝐓𝐓𝐈𝐍𝐆𝐒</b>\n\n"
-            f"🌐 API Host: <code>gajarbotol.site</code>\n"
-            f"📢 Force Join Channels: <code>{len(get_force_channels())}</code>\n"
-            f"📊 Daily Limit: <code>{get_daily_limit()}</code> (<code>/setlimit NUM</code>)\n"
-            f"🛠️ Maintenance: <b>{'ACTIVE 🔴' if maint_state else 'OFF 🟢'}</b>"
-        )
-        bot.send_message(call.message.chat.id, text, reply_markup=markup)
 
-    elif action == "toggle_maint":
-        new_state = "0" if is_maintenance() else "1"
-        set_setting("maintenance", new_state)
-        status_label = "ACTIVE 🔴" if new_state == "1" else "OFF 🟢"
-        bot.edit_message_text(
-            f"✅ <b>Maintenance Mode is now {status_label}</b>",
-            call.message.chat.id,
-            call.message.message_id
-        )
+def process_set_limit(message):
+    if not is_admin(message.from_user.id):
+        return
+    if not message.text or message.text.strip() == "/cancel":
+        bot.reply_to(message, "❌ <b>Limit update cancelled.</b>")
+        return
+    val = message.text.strip()
+    if not val.isdigit() or int(val) < 1:
+        bot.reply_to(message, "❌ <b>Invalid number.</b> Send a positive number like <code>50</code>.")
+        return
+    set_setting("daily_limit", int(val))
+    bot.reply_to(message, f"✅ <b>Daily Scan Limit updated to</b> <code>{val}</code>!")
 
 
 def process_add_fjoin_channel(message):
@@ -1367,7 +1503,6 @@ def process_add_fjoin_channel(message):
     custom_title = parts[1] if len(parts) >= 2 and parts[1] else None
     custom_link = parts[2] if len(parts) >= 3 and parts[2] else None
 
-    # Convert t.me/username to @username if pasted as URL
     if chat_input.startswith("https://t.me/") and not chat_input.startswith("https://t.me/+"):
         username_part = chat_input.replace("https://t.me/", "").strip("/")
         chat_input = f"@{username_part}"
@@ -1523,6 +1658,20 @@ def do_broadcast(message):
 # =====================================================
 # ADMIN SLASH COMMANDS
 # =====================================================
+@bot.message_handler(commands=["maint"])
+def maint_cmd(message):
+    if not is_admin(message.from_user.id):
+        return
+    parts = message.text.split()
+    if len(parts) == 2 and parts[1].lower() in ("on", "off", "1", "0"):
+        new_val = "1" if parts[1].lower() in ("on", "1") else "0"
+    else:
+        new_val = "0" if is_maintenance() else "1"
+    set_setting("maintenance", new_val)
+    state_str = "🔴 ACTIVE (Users Locked)" if new_val == "1" else "🟢 OFF (Normal Mode)"
+    bot.reply_to(message, f"🛠️ <b>Maintenance Mode is now:</b> {state_str}")
+
+
 @bot.message_handler(commands=["setlimit"])
 def set_limit_cmd(message):
     if not is_admin(message.from_user.id):
